@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>可靠视界 · World Model Lab</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f6f8;color:#142a40;font:15px/1.6 system-ui,"Microsoft YaHei",sans-serif}
+main{max-width:1100px;margin:auto;padding:30px 22px}header,.row{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+header{font:600 12px monospace;letter-spacing:2px;color:#15665f}h1{font-size:clamp(25px,4vw,38px);letter-spacing:-1px;margin:22px 0 4px}h2{font-size:18px;margin:0 0 10px}
+p,small{color:#51677b;margin:5px 0}section{padding:22px;background:white;border:1px solid #dce4eb;border-radius:14px;margin-top:18px}
+button{background:#eef3f6;color:#344c60;border:0;padding:9px 16px;font:inherit;cursor:pointer;border-radius:7px}
+button[aria-pressed=true]{background:#17334e;color:white}input{accent-color:#087f75;vertical-align:middle;max-width:45vw}
+.grid{display:grid;grid-template-columns:2.2fr 1fr;gap:26px;margin-top:14px}
+strong,output{font-variant-numeric:tabular-nums}strong{font-size:30px;display:block;line-height:1.3}
+aside{border-left:1px solid #dde5ea;padding-left:22px;display:grid;gap:12px}
+svg{width:100%;display:block}text{font:13px system-ui;fill:#587084}
+#note{padding:10px 14px;background:#e8f6f2;color:#116a61;border-radius:8px}
+.bottom{display:grid;grid-template-columns:1fr 1.28fr;gap:18px}
+#bars{display:flex;align-items:end;height:108px;gap:10px;margin-top:10px}
+#bars div{flex:1;text-align:center;font-size:13px}
+i{display:block;background:#71bdb3;border-radius:4px 4px 0 0}
+#stats{display:flex;justify-content:space-between;margin:12px 0}
+#stats strong{font-size:23px}footer{margin-top:20px;color:#657788;font-size:13px}
+@media(max-width:760px){main{padding:16px 10px}.grid,.bottom{display:block}section{padding:15px}aside{border:0;padding:0;grid-template-columns:repeat(3,1fr);font-size:12px;margin:12px 0}strong{font-size:23px}#stats strong{font-size:19px}text{font-size:17px}}
+</style>
+<main>
+<header><span>WORLD MODEL LAB　/　H*</span><span>PENDULUM-V1 · CPU · SEED <span id="seed"></span></span></header>
+<h1>世界模型能可靠预测多少步？</h1>
+<p>固定模型，改变误差阈值或反馈方式。H* 取第一个超阈采样点与前一点之间的线性插值。</p>
+<section>
+<div class="row">
+<div><button id="open">潜空间开环</button> <button id="closed">观测闭环</button></div>
+<label>NMSE 阈值　<input id="threshold" type="range" min="1" max="20" value="5">　<b id="tau"></b></label>
+<button id="reset">复位</button>
+</div>
+<div class="grid">
+<div>
+<svg viewBox="0 0 640 296" role="img" aria-label="三条 NMSE 曲线与阈值线的交点" id="chart"></svg>
+<small id="feedback"></small>
+</div>
+<aside aria-live="polite">
+<div style="color:#007c70">● 验证集 · 逐点 H*<strong id="point"></strong>每步目标方差</div>
+<div style="color:#b24b11">● 验证集 · 累积对照<strong id="prefix"></strong>前 h 步目标方差</div>
+<div style="color:#5954b8">● 独立长轨迹 · 逐点 H*<strong id="held"></strong>全局方差 · 同时更换评测集</div>
+</aside></div>
+<p id="note"></p>
+</section>
+<div class="bottom">
+<section><h2>换个种子，结论稳定吗？</h2>
+<p>独立重复实验 · 开环逐点 · 固定阈值 0.05</p>
+<div id="bars"></div><p id="spread"></p>
+</section>
+<section><h2>无人机跟踪需要多久发一次状态？</h2>
+<label>发送周期 <b id="period"></b> 步　<input id="periodIndex" type="range" min="0" value="6"></label>
+<div id="stats"></div>
+<small>独立 UAV 闭环实验。向右调整周期，观察通信节省与跟踪代价。发送率按实际发送次数 / 总步数计算。</small>
+</section>
+</div>
+<footer>数据来自实验 02、04、07、16 的已保存结果。上图放大首次交点附近，完整评测网格覆盖 1–190 步。下方两项实验独立于上方控件。</footer>
+</main>
+<script>
+const data=__REPORT__;
+const el=id=>document.getElementById(id);
+let loop='open';
+el('seed').textContent=data.seed;
+function draw(){
+  const n=+el('threshold').value, t=n/100, c=data.curves[loop];
+  const hits=data.table[loop][n-1], colors=['#007c70','#b24b11','#5954b8'];
+  for(const key of ['open','closed']) el(key).setAttribute('aria-pressed',key===loop);
+  el('tau').textContent=t.toFixed(2);
+  el('feedback').textContent=loop==='open'?'开环沿潜状态连续预测，使用记录的动作序列。':'闭环将预测观测重新编码，再预测下一步。';
+  const limit=hits.includes(null)?190:Math.ceil(Math.max(...hits)*1.18/10)*10;
+  const x=h=>58+560*h/limit, y=v=>250-115*v/t;
+  let svg='<defs><clipPath id="plot"><rect x="58" y="20" width="560" height="230"/></clipPath></defs>';
+  for(let j=0;j<=4;j++){
+    const v=t*j/2, h=limit*j/4;
+    svg+='<path stroke="#dde5eb" d="M58 '+y(v)+'h560"/><text x="50" text-anchor="end" y="'+(y(v)+5)+'">'+Number(v.toFixed(3))+'</text>';
+    svg+='<text x="'+x(h)+'" y="272" text-anchor="middle">'+h+'</text>';
+  }
+  svg+='<text x="58" y="14">NMSE</text><text x="316" y="293">预测步数 h</text><path stroke="#24394f" stroke-dasharray="5 4" d="M58 135h560"/>';
+  ['point','prefix','held'].forEach((key,i)=>{
+    const a=hits[i], color=colors[i];
+    el(key).textContent=a===null?'未超阈':a.toFixed(2);
+    const path=c.steps.map((h,k)=>x(h)+','+y(c[key][k])).join(' ');
+    svg+='<polyline clip-path="url(#plot)" fill="none" stroke="'+color+'" stroke-width="3" points="'+path+'"/>';
+    if(a!==null) svg+='<path stroke="'+color+'" stroke-dasharray="3 4" d="M'+x(a)+' 135v115"/><circle cx="'+x(a)+'" cy="135" r="6" fill="'+color+'" stroke="white" stroke-width="2"/>';
+  });
+  el('chart').innerHTML=svg;
+  const [a,b]=hits;
+  el('note').textContent=a&&b?'同一验证集上，累积口径相对逐点口径变化 '+((b/a-1)*100).toFixed(1)+'%。前期的小误差会影响整个前缀的平均值。':'当前网格内有曲线未越阈，无法计算相对差异。';
+}
+function task(){
+  const [period,rate,dist,escape]=data.tasks[el('periodIndex').value];
+  el('period').textContent=period;
+  el('stats').innerHTML=[['发送率',(rate*100).toFixed(2)+'%'],['平均距离',dist.toFixed(2)],['逃逸率',(escape*100).toFixed(1)+'%']].map(([k,v])=>'<div>'+k+'<strong>'+v+'</strong></div>').join('');
+}
+const seeds=data.seeds, mean=seeds.reduce((a,b)=>a+b)/seeds.length;
+const sd=Math.sqrt(seeds.reduce((a,b)=>a+(b-mean)**2,0)/(seeds.length-1));
+el('bars').innerHTML=seeds.map((v,i)=>'<div>'+v.toFixed(1)+'<i style="height:'+70*v/Math.max(...seeds)+'px"></i>S'+i+'</div>').join('');
+el('spread').textContent='均值 ± 样本标准差　'+mean.toFixed(2)+' ± '+sd.toFixed(2)+' 步';
+for(const key of ['open','closed']) el(key).onclick=()=>{loop=key;draw()};
+el('threshold').oninput=draw;
+el('periodIndex').max=data.tasks.length-1;
+el('periodIndex').oninput=task;
+el('reset').onclick=()=>{loop='open';el('threshold').value=5;el('periodIndex').value=6;draw();task()};
+draw();task();
+</script></html>

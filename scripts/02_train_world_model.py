@@ -42,7 +42,6 @@ import argparse
 import json
 import sys
 import time
-import warnings
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -55,7 +54,7 @@ import torch
 
 from wmlab.data import collect_random_episodes, split_episodes, transitions_from_episodes
 from wmlab.envs import make_env
-from wmlab.eval import reliable_horizon
+from wmlab.horizon import RolloutCurve
 from wmlab.models import MLPWorldModel
 from wmlab.rollout import closed_loop_error_curve, imagine, multi_step_error_curve
 from wmlab.train import train_world_model
@@ -142,30 +141,12 @@ def main():
     curve_open = multi_step_error_curve(model, val_eps, hs, device, seed=seed)
     curve_closed = closed_loop_error_curve(model, val_eps, hs, device, seed=seed)
 
-    # ★★ 口径修正（2026-09-20，由 X26 对账发现）：
-    #   H* 的定义是"误差**首次**超阈"，因此必须用**逐点**口径（每一步自身的误差）。
-    #   历史上这里用的是 `curve["nmse"]`（**累积**口径：mse(pred[:, :h], tgt[:, :h])），
-    #   它被前 h-1 步的小误差摊薄 ⇒ 系统性高估 H*。
-    #   见 wmlab/rollout/imagine.py 的口径说明。累积值仍然保留在 json 里，用于复现历史结论。
-    #
-    #   ★★ 单位必须与阈值同源（这一条踩过坑）：阈值 0.05 是**归一化**口径（nmse），
-    #      所以逐点序列也必须取 `nmse_per_step`，**不能取 `mse_per_step`**。
-    #      第一版写成 mse_per_step 后，CartPole 上 H* 反而比累积口径更大（14.91 vs 10.11），
-    #      与"累积=逐点的运行平均 ≤ 逐点 ⇒ 累积 H* 必不小于逐点 H*"矛盾 —— 由此查出单位混用。
-    def _pointwise(curve):
-        """把稠密的逐点 **NMSE** 数组按 horizons 取出来（索引 i ↔ 第 h 步）。"""
-        v = np.asarray(curve["nmse_per_step"], dtype=float)
-        return [float(v[h - 1]) for h in curve["horizons"]]
-
-    rh_open = reliable_horizon(curve_open["horizons"], _pointwise(curve_open), thr, mode)
-    rh_closed = reliable_horizon(curve_closed["horizons"], _pointwise(curve_closed), thr, mode)
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")          # 这里是有意复现历史口径，不必刷警告
-        rh_open_cum = reliable_horizon(curve_open["horizons"], curve_open["nmse"], thr, mode,
-                                       calibration="cumulative")
-        rh_closed_cum = reliable_horizon(curve_closed["horizons"], curve_closed["nmse"], thr, mode,
-                                         calibration="cumulative")
-    print(f"[02] ★ reliable horizon（NMSE>{thr}，逐点口径）: 开环={rh_open}  闭环={rh_closed}")
+    opened = RolloutCurve.from_result(curve_open, mode=mode)
+    closed = RolloutCurve.from_result(curve_closed, mode=mode)
+    rh_open, rh_open_cum = opened.compare(thr)
+    rh_closed, rh_closed_cum = closed.compare(thr)
+    unit = "NMSE" if mode == "rel" else "MSE"
+    print(f"[02] ★ reliable horizon（{unit}>{thr}，逐点口径）: 开环={rh_open}  闭环={rh_closed}")
     print(f"[02]   （累积口径，历史记录用）:                开环={rh_open_cum}  闭环={rh_closed_cum}")
 
     # ---------- 5) 出图 ----------
@@ -186,13 +167,13 @@ def main():
     #   ★ 主线画**逐点**口径（H* 的定义口径）；累积口径画成淡色虚线 —— 
     #     两条线的间距就是这个口径选择的影响力，直接可视化了，不需要另开一张图解释。
     ax = axes[0, 1]
-    ax.plot(curve_open["horizons"], curve_open["nmse"], ":", color="#4C78A8", alpha=0.35,
+    ax.plot(curve_open["horizons"], opened.cumulative, ":", color="#4C78A8", alpha=0.35,
             label="open · cumulative (legacy)")
-    ax.plot(curve_closed["horizons"], curve_closed["nmse"], ":", color="#E45756", alpha=0.35,
+    ax.plot(curve_closed["horizons"], closed.cumulative, ":", color="#E45756", alpha=0.35,
             label="closed · cumulative (legacy)")
-    ax.plot(curve_open["horizons"], _pointwise(curve_open), "o-", color="#4C78A8",
+    ax.plot(curve_open["horizons"], opened.pointwise, "o-", color="#4C78A8",
             label="open-loop · per-step ★")
-    ax.plot(curve_closed["horizons"], _pointwise(curve_closed), "s--", color="#E45756",
+    ax.plot(curve_closed["horizons"], closed.pointwise, "s--", color="#E45756",
             label="closed-loop · per-step ★")
     ax.axhline(thr, color="#888", linestyle=":", linewidth=1.2,
                label=f"threshold = {thr}")
@@ -206,7 +187,7 @@ def main():
                     xytext=(rh_closed + 0.6, thr * 12), color="#E45756", fontsize=9,
                     arrowprops=dict(arrowstyle="->", color="#E45756", lw=0.8))
     ax.set_yscale("log")
-    ax.set_xlabel("Rollout horizon (steps)"); ax.set_ylabel("NMSE (log)")
+    ax.set_xlabel("Rollout horizon (steps)"); ax.set_ylabel(f"{unit} (log)")
     ax.set_title("② Prediction error vs horizon  ★core result")
     ax.legend(fontsize=7); ax.grid(alpha=0.25)
 
@@ -236,12 +217,12 @@ def main():
     #     那是**累积曲线的斜率**，不是"第 h 步的误差"。既然逐点口径已经可用，
     #     直接画逐点 NMSE —— 它本身就是"每一步有多准"，不需要再差分（对应硬约定 R2）。
     ax = axes[1, 1]
-    ax.plot(curve_open["horizons"], _pointwise(curve_open), "o-", color="#72B7B2",
+    ax.plot(curve_open["horizons"], opened.pointwise, "o-", color="#72B7B2",
             label="open-loop · per-step")
-    ax.plot(curve_closed["horizons"], _pointwise(curve_closed), "s--", color="#B279A2",
+    ax.plot(curve_closed["horizons"], closed.pointwise, "s--", color="#B279A2",
             label="closed-loop · per-step")
     ax.set_xlabel("Rollout horizon (steps)")
-    ax.set_ylabel("NMSE at step h (per-step)")
+    ax.set_ylabel(f"{unit} at step h (per-step)")
     ax.set_title("④ Per-step error: is it self-amplifying?")
     ax.legend(fontsize=8); ax.grid(alpha=0.25)
 

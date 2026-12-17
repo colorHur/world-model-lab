@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>可靠视界 · World Model Lab</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f6f8;color:#142a40;font:15px/1.6 system-ui,"Microsoft YaHei",sans-serif}
+main{max-width:1100px;margin:auto;padding:30px 22px}header,.row{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+header{font:600 12px monospace;letter-spacing:2px;color:#15665f}h1{font-size:clamp(25px,4vw,38px);letter-spacing:-1px;margin:22px 0 4px}h2{font-size:18px;margin:0 0 10px}
+p,small{color:#51677b;margin:5px 0}section{padding:22px;background:white;border:1px solid #dce4eb;border-radius:14px;margin-top:18px}
+button{background:#eef3f6;color:#344c60;border:0;padding:9px 16px;font:inherit;cursor:pointer;border-radius:7px}
+button[aria-pressed=true]{background:#17334e;color:white}input{accent-color:#087f75;vertical-align:middle;max-width:45vw}
+.grid{display:grid;grid-template-columns:2.2fr 1fr;gap:26px;margin-top:14px}
+strong,output{font-variant-numeric:tabular-nums}strong{font-size:30px;display:block;line-height:1.3}
+aside{border-left:1px solid #dde5ea;padding-left:22px;display:grid;gap:12px}
+svg{width:100%;display:block}text{font:13px system-ui;fill:#587084}
+#note{padding:10px 14px;background:#e8f6f2;color:#116a61;border-radius:8px}
+.bottom{display:grid;grid-template-columns:1fr 1.28fr;gap:18px}
+#bars{display:flex;align-items:end;height:108px;gap:10px;margin-top:10px}
+#bars div{flex:1;text-align:center;font-size:13px}
+i{display:block;background:#71bdb3;border-radius:4px 4px 0 0}
+#stats{display:flex;justify-content:space-between;margin:12px 0}
+#stats strong{font-size:23px}footer{margin-top:20px;color:#657788;font-size:13px}
+@media(max-width:760px){main{padding:16px 10px}.grid,.bottom{display:block}section{padding:15px}aside{border:0;padding:0;grid-template-columns:repeat(3,1fr);font-size:12px;margin:12px 0}strong{font-size:23px}#stats strong{font-size:19px}text{font-size:17px}}
+</style>
+<main>
+<header><span>WORLD MODEL LAB　/　H*</span><span>PENDULUM-V1 · CPU · SEED <span id="seed"></span></span></header>
+<h1>世界模型能可靠预测多少步？</h1>
+<p>固定模型，改变误差阈值或反馈方式。H* 取第一个超阈采样点与前一点之间的线性插值。</p>
+<section>
+<div class="row">
+<div><button id="open">潜空间开环</button> <button id="closed">观测闭环</button></div>
+<label>NMSE 阈值　<input id="threshold" type="range" min="1" max="20" value="5">　<b id="tau"></b></label>
+<button id="reset">复位</button>
+</div>
+<div class="grid">
+<div>
+<svg viewBox="0 0 640 296" role="img" aria-label="三条 NMSE 曲线与阈值线的交点" id="chart"></svg>
+<small id="feedback"></small>
+</div>
+<aside aria-live="polite">
+<div style="color:#007c70">● 验证集 · 逐点 H*<strong id="point"></strong>每步目标方差</div>
+<div style="color:#b24b11">● 验证集 · 累积对照<strong id="prefix"></strong>前 h 步目标方差</div>
+<div style="color:#5954b8">● 独立长轨迹 · 逐点 H*<strong id="held"></strong>全局方差 · 同时更换评测集</div>
+</aside></div>
+<p id="note"></p>
+</section>
+<div class="bottom">
+<section><h2>换个种子，结论稳定吗？</h2>
+<p>独立重复实验 · 开环逐点 · 固定阈值 0.05</p>
+<div id="bars"></div><p id="spread"></p>
+</section>
+<section><h2>无人机跟踪需要多久发一次状态？</h2>
+<label>发送周期 <b id="period"></b> 步　<input id="periodIndex" type="range" min="0" value="6"></label>
+<div id="stats"></div>
+<small>独立 UAV 闭环实验。向右调整周期，观察通信节省与跟踪代价。发送率按实际发送次数 / 总步数计算。</small>
+</section>
+</div>
+<footer>数据来自实验 02、04、07、16 的已保存结果。上图放大首次交点附近，完整评测网格覆盖 1–190 步。下方两项实验独立于上方控件。</footer>
+</main>
+<script>
+const data={"curves": {"open": {"steps": [1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 25, 30, 40, 50, 75, 100, 150, 190], "point": [3.315053135675259e-05, 8.189090841695997e-05, 0.00015239643320823543, 0.00023789576090256718, 0.00033349255621566794, 0.0004305449697474288, 0.0007556863969986083, 0.0013986234507251238, 0.0027042176389469813, 0.007729542984966669, 0.017549015734956618, 0.017949274773559277, 0.022251137935067857, 0.029338077055429443, 0.09839322077271642, 0.29284374110151096, 1.280397239152999, 1.9767772895587785, 2.6944239803812406], "prefix": [3.315051704448227e-05, 5.946653738532549e-05, 9.49297821771498e-05, 0.00013715459006723488, 0.0001839760353891335, 0.00023272794515132855, 0.0003507791160334606, 0.000520361662973376, 0.0007662089882157525, 0.0013962282570669246, 0.0034666026133953766, 0.0059441205363416055, 0.00823315906927073, 0.012719739031306836, 0.020279598939777647, 0.07039478285030065, 0.3050890852242956, 0.6951046548680005, 1.0313344734956853], "held": [7.512639788726957e-05, 0.0001373474690368402, 0.00026581497970246495, 0.00043626822240424597, 0.0006371909777182236, 0.0008996239188092058, 0.0016716298134034017, 0.002948148976112265, 0.004691353757185188, 0.007915206466965915, 0.016214608404803692, 0.04163227345355404, 0.10039253912571991, 0.29506378376872794, 0.369564388817401, 0.7128463687170024, 1.2034485734744889, 1.7814017645330071, 1.8700448210864005]}, "closed": {"steps": [1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 25, 30, 40, 50, 75, 100, 150, 190], "point": [3.491295139727493e-05, 0.00010054896103402489, 0.00017012907661853252, 0.0002538140664024413, 0.00036604120428866655, 0.0005142489279522558, 0.0011519090984835893, 0.002680033715273547, 0.005871879027479436, 0.014355821694219693, 0.02254962188585549, 0.02390481711780517, 0.030671567545398452, 0.05212144550950364, 0.13681478131866964, 0.6025073987984098, 1.8958593532731876, 1.0352974203978431, 1.9778605873874195], "prefix": [3.4912958599463534e-05, 7.02870118846003e-05, 0.00010828526885788521, 0.00015128881347833316, 0.00020230680248530517, 0.00026378175513877154, 0.00045476513903578835, 0.0008073355648865004, 0.0013884237965193038, 0.0026939758385560067, 0.005546421373739913, 0.008306730039485, 0.011434454527412303, 0.01809893239661064, 0.031095628827396436, 0.2728080515020928, 0.3612383137227567, 0.6191308169157658, 0.7613379880442345], "held": [7.04608899441954e-05, 0.00015729428741596217, 0.0002623314796829173, 0.00044025565823840103, 0.0007113177884513277, 0.0011079107296356314, 0.002463853572924378, 0.0048378765164520865, 0.007438499368230772, 0.013104166724792822, 0.02601683264585003, 0.043087629697770545, 0.10424714207400022, 0.3353238367027965, 0.31010537583340564, 0.6401674681644152, 0.7370908416224485, 1.2840040189778532, 1.3167285211983049]}}, "seed": 0, "seeds": [42.99358148571609, 32.08580844099401, 13.126427511523842, 20.220824147738742, 26.204067204307727], "tasks": [[1, 1.0, 0.89406791, 0.0], [2, 0.5, 1.24838858, 0.0], [4, 0.25, 1.66184998, 0.0], [8, 0.125, 1.98976721, 0.0], [12, 0.08, 2.50839475, 0.0], [16, 0.06, 3.05846359, 0.0], [24, 0.04, 3.83558211, 0.0], [32, 0.02994831, 5.21807161, 0.04], [48, 0.01923184, 6.27804806, 0.33], [64, 0.01360896, 6.30028498, 0.42], [96, 0.00886716, 7.29736643, 0.46], [128, 0.00508765, 7.44564113, 0.5]], "table": {"open": [[16.156099249338848, 33.938057374837115, 16.25599021992736], [27.383531448408014, 49.63015327907815, 20.74463794922469], [40.09585425631442, 54.84902992552986, 22.71177379368961], [41.54397230541155, 59.83753800815721, 24.67890963815453], [42.99209035450869, 64.82604609078456, 25.712022524977254], [44.44020840360582, 69.8145541734119, 26.562937670238153], [45.88832645270296, 74.80306225603925, 27.41385281549905], [47.336444501800095, 76.02316258346923, 28.264767960759947], [48.784562550897235, 77.08837804661079, 29.115683106020846], [50.206579445579095, 78.15359350975234, 29.966598251281745], [51.49225355731342, 79.2188089728939, 30.493522342855435], [52.77792766904774, 80.28402443603545, 31.00720889262493], [54.06360178078207, 81.34923989917702, 31.520895442394426], [55.349275892516395, 82.41445536231858, 32.03458199216392], [56.63495000425072, 83.47967082546013, 32.54826854193341], [57.92062411598504, 84.54488628860169, 33.061955091702906], [59.206298227719365, 85.61010175174326, 33.5756416414724], [60.49197233945369, 86.67531721488481, 34.0893281912419], [61.77764645118801, 87.74053267802637, 34.60301474101139], [63.063320562922335, 88.80574814116792, 35.11670129078089]], "closed": [[13.459741467385479, 27.706871988007332, 13.356327756589415], [18.444176190396895, 41.462731405256356, 17.670181865373696], [29.503773966112334, 49.156994369122, 21.16666121155188], [34.3489443017867, 50.92096747387569, 24.09563985548549], [39.01097548757446, 51.95525440556748, 25.56510999137037], [40.930244914221895, 52.98954133725927, 26.382644305450892], [42.11097535829513, 54.02382826895106, 27.20017861953141], [43.291705802368355, 55.058115200642845, 28.017712933611932], [44.47243624644159, 56.09240213233463, 28.83524724769245], [45.65316669051482, 57.126689064026415, 29.652781561772972], [46.83389713458806, 58.1609759957182, 30.248958811499413], [48.01462757866129, 59.195262927409985, 30.681715564233134], [49.195358022734524, 60.22954985910178, 31.114472316966857], [50.17099362120921, 61.26383679079356, 31.54722906970058], [50.70782841441028, 62.29812372248535, 31.979985822434305], [51.24466320761135, 63.33241065417714, 32.412742575168025], [51.78149800081242, 64.36669758586892, 32.84549932790175], [52.318332794013486, 65.40098451756072, 33.27825608063547], [52.85516758721455, 66.4352714492525, 33.711012833369196], [53.39200238041562, 67.46955838094428, 34.14376958610292]]}};
+const el=id=>document.getElementById(id);
+let loop='open';
+el('seed').textContent=data.seed;
+function draw(){
+  const n=+el('threshold').value, t=n/100, c=data.curves[loop];
+  const hits=data.table[loop][n-1], colors=['#007c70','#b24b11','#5954b8'];
+  for(const key of ['open','closed']) el(key).setAttribute('aria-pressed',key===loop);
+  el('tau').textContent=t.toFixed(2);
+  el('feedback').textContent=loop==='open'?'开环沿潜状态连续预测，使用记录的动作序列。':'闭环将预测观测重新编码，再预测下一步。';
+  const limit=hits.includes(null)?190:Math.ceil(Math.max(...hits)*1.18/10)*10;
+  const x=h=>58+560*h/limit, y=v=>250-115*v/t;
+  let svg='<defs><clipPath id="plot"><rect x="58" y="20" width="560" height="230"/></clipPath></defs>';
+  for(let j=0;j<=4;j++){
+    const v=t*j/2, h=limit*j/4;
+    svg+='<path stroke="#dde5eb" d="M58 '+y(v)+'h560"/><text x="50" text-anchor="end" y="'+(y(v)+5)+'">'+Number(v.toFixed(3))+'</text>';
+    svg+='<text x="'+x(h)+'" y="272" text-anchor="middle">'+h+'</text>';
+  }
+  svg+='<text x="58" y="14">NMSE</text><text x="316" y="293">预测步数 h</text><path stroke="#24394f" stroke-dasharray="5 4" d="M58 135h560"/>';
+  ['point','prefix','held'].forEach((key,i)=>{
+    const a=hits[i], color=colors[i];
+    el(key).textContent=a===null?'未超阈':a.toFixed(2);
+    const path=c.steps.map((h,k)=>x(h)+','+y(c[key][k])).join(' ');
+    svg+='<polyline clip-path="url(#plot)" fill="none" stroke="'+color+'" stroke-width="3" points="'+path+'"/>';
+    if(a!==null) svg+='<path stroke="'+color+'" stroke-dasharray="3 4" d="M'+x(a)+' 135v115"/><circle cx="'+x(a)+'" cy="135" r="6" fill="'+color+'" stroke="white" stroke-width="2"/>';
+  });
+  el('chart').innerHTML=svg;
+  const [a,b]=hits;
+  el('note').textContent=a&&b?'同一验证集上，累积口径相对逐点口径变化 '+((b/a-1)*100).toFixed(1)+'%。前期的小误差会影响整个前缀的平均值。':'当前网格内有曲线未越阈，无法计算相对差异。';
+}
+function task(){
+  const [period,rate,dist,escape]=data.tasks[el('periodIndex').value];
+  el('period').textContent=period;
+  el('stats').innerHTML=[['发送率',(rate*100).toFixed(2)+'%'],['平均距离',dist.toFixed(2)],['逃逸率',(escape*100).toFixed(1)+'%']].map(([k,v])=>'<div>'+k+'<strong>'+v+'</strong></div>').join('');
+}
+const seeds=data.seeds, mean=seeds.reduce((a,b)=>a+b)/seeds.length;
+const sd=Math.sqrt(seeds.reduce((a,b)=>a+(b-mean)**2,0)/(seeds.length-1));
+el('bars').innerHTML=seeds.map((v,i)=>'<div>'+v.toFixed(1)+'<i style="height:'+70*v/Math.max(...seeds)+'px"></i>S'+i+'</div>').join('');
+el('spread').textContent='均值 ± 样本标准差　'+mean.toFixed(2)+' ± '+sd.toFixed(2)+' 步';
+for(const key of ['open','closed']) el(key).onclick=()=>{loop=key;draw()};
+el('threshold').oninput=draw;
+el('periodIndex').max=data.tasks.length-1;
+el('periodIndex').oninput=task;
+el('reset').onclick=()=>{loop='open';el('threshold').value=5;el('periodIndex').value=6;draw();task()};
+draw();task();
+</script></html>

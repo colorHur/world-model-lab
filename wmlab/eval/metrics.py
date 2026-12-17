@@ -8,9 +8,7 @@
 
 from __future__ import annotations
 
-import math
-import warnings
-from typing import Sequence
+from wmlab.horizon import reliable_horizon
 
 import torch
 
@@ -73,96 +71,6 @@ def nmse(pred: torch.Tensor, target: torch.Tensor, eps: float = 1e-8) -> float:
     """
     var = float(torch.var(target, unbiased=False).item())
     return mse(pred, target) / max(var, eps)
-
-
-def reliable_horizon(
-    horizons: Sequence[int],
-    errors: Sequence[float],
-    threshold: float,
-    mode: str = "rel",
-    *,
-    calibration: str = "pointwise",
-) -> float | None:
-    """可靠视界：误差**首次**超过阈值的那一步。
-
-    Args:
-        horizons: 递增的 rollout 步数
-        errors:   对应的误差（mse 或 nmse）
-        threshold: 阈值。mode="rel" 时按 NMSE 口径给定（如 0.05 表示误差达目标方差的 5%）
-        mode:      "rel"（归一化）或 "abs"（绝对）
-        calibration: 传进来的 errors 是哪种口径 —— "pointwise"（默认，**正确**）
-                     或 "cumulative"（仅用于复现历史结论，会触发警告）。
-
-    Returns:
-        首次穿越阈值的步数（线性插值，返回 float）；若全程未超阈返回 None
-        （None 意味着在测得的视界范围内模型始终可靠 —— 应加大视界重测）。
-
-    Raises:
-        ValueError: `errors` 里出现 NaN / Inf —— rollout 已数值发散，H\\* 无定义。
-            ★ 这里**故意不降级**：NaN 与任何数比较都返回 False ⇒ 会被静默当成
-            "已超阈"而返回一个虚假偏小的 H\\*。**一个假数字比一次崩溃危险得多**，
-            因为它会被当作结论写进论文。
-
-    为什么返回插值而不是整数：整数步会让曲线上的穿越点跳变，
-    多个种子一平均就丢掉了信息。插值后的值对种子更稳定，可作为论文里的一个连续指标。
-
-    ★★ 口径必须是逐点（2026-09-20 由 X26 对账发现）
-    ------------------------------------------------
-    "首次超阈" = 第 h 步**本身**的误差第一次越过阈值 ⇒ errors 必须是逐点口径
-    （`per_step_mse` / `per_step_nmse`，或它们在 pooled 分母下的版本）。
-    若误传累积口径（`mse(pred[:, :h], tgt[:, :h])`），前 h-1 步的误差会被摊成均值，
-    穿越更晚 ⇒ H\\* 被**系统性抬高**。Pendulum 实测：开环 64.83→42.99（+50.8%）、
-    闭环 51.96→39.01（+33.2%）；CartPole 开环累积口径直接测不出（`None`）而逐点给 12.95。
-
-    ★ 另：`errors` 的**单位必须与 threshold 同源**。threshold 是归一化口径时，
-    `errors` 必须是 NMSE（不是 MSE）—— 混用会让 H\\* 随环境的目标方差漂移。
-    """
-    if calibration not in ("pointwise", "cumulative"):
-        raise ValueError(f"calibration 只能是 pointwise / cumulative，收到 {calibration!r}")
-    if calibration == "cumulative":
-        warnings.warn(
-            "reliable_horizon 收到累积口径曲线：'首次超阈' 的定义要求逐点口径，"
-            "累积口径会系统性抬高 H*（Pendulum 实测：开环 +50.8%、闭环 +33.2%；"
-            "CartPole 开环甚至测不出）。仅在复现历史结论时才这样用。",
-            stacklevel=2,
-        )
-    hs = list(horizons)
-    es = list(errors)
-    if len(hs) != len(es):
-        raise ValueError(f"horizons 与 errors 长度不一致：{len(hs)} vs {len(es)}")
-    if len(hs) < 2:
-        raise ValueError("至少需要两个视界点才能判定穿越")
-
-    for i in range(len(es)):
-        e = float(es[i])
-        # ★★ NaN/Inf 必须拦住（2026-09-20，X3/X4 期间发现）
-        #   IEEE-754 下**任何**与 NaN 的比较都返回 False ⇒ `NaN <= threshold` = False
-        #   ⇒ 循环会立刻把它当成"误差超阈"，返回一个**虚假偏小**的 H*。
-        #   那比崩溃危险得多 —— 一个假数字会被直接写进论文。
-        #   触发场景是实测到的：15 epoch 的弱模型做**观测空间闭环** rollout，
-        #   第 131 步之后出现 60 个非有限值，峰值 3.9e34（改用足量训练后即消失）。
-        if not math.isfinite(e):
-            raise ValueError(
-                f"errors[{i}]（horizon={hs[i]}）不是有限值：{e!r}。\n"
-                f"这意味着 rollout 已经数值发散，'首次超阈'在此处没有定义。\n"
-                f"若不拦住，NaN 与任何数比较都为 False ⇒ 会被静默当成'已超阈'，"
-                f"返回一个虚假偏小的 H*。\n"
-                f"处置：① 加大 epochs 让模型真正收敛 ② 缩短 horizons  "
-                f"③ 开环（潜空间）rollout 比观测空间闭环更不容易发散。"
-            )
-        if e <= threshold:
-            continue
-        if i == 0:
-            # 第一步就已超阈 —— 模型基本不可用
-            return float(hs[0])
-        h0, h1 = hs[i - 1], hs[i]
-        e0, e1 = es[i - 1], es[i]
-        if e1 == e0:
-            return float(h1)
-        # 线性插值求穿越点
-        frac = (threshold - e0) / (e1 - e0)
-        return float(h0 + frac * (h1 - h0))
-    return None
 
 
 def coverage(pred_lo: torch.Tensor, pred_hi: torch.Tensor, target: torch.Tensor) -> float:
